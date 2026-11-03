@@ -73,6 +73,8 @@ int main(void)
   /* USER CODE BEGIN 1 */
 char msg[] = "hello\r\n";
 uint8_t who_am_i = 0;
+uint8_t pmSettings = 0x01;
+uint8_t pmReadback = 0;
 char text[32];
   /* USER CODE END 1 */
 
@@ -98,6 +100,8 @@ char text[32];
   MX_USART2_UART_Init();
   /* USER CODE BEGIN 2 */
   HAL_I2C_Mem_Read(&hi2c1, 0x68 << 1, 0x75, I2C_MEMADD_SIZE_8BIT, &who_am_i, 1, 100);
+  HAL_I2C_Mem_Write(&hi2c1, 0x68 <<  1, 0x6B, I2C_MEMADD_SIZE_8BIT, &pmSettings, 1, 100);
+  HAL_I2C_Mem_Read(&hi2c1, 0x68 <<  1, 0x6B, I2C_MEMADD_SIZE_8BIT, &pmReadback, 1, 100);
   /* USER CODE END 2 */
 
   /* Infinite loop */
@@ -110,6 +114,8 @@ char text[32];
 	  HAL_GPIO_TogglePin(LD2_GPIO_Port, LD2_Pin);
 	  HAL_Delay(500);
 	  sprintf(text, "WHO_AM_I = 0x%02X\r\n", who_am_i);
+	  HAL_UART_Transmit(&huart2, (uint8_t*)text, strlen(text), 100);
+	  sprintf(text, "pmReadback = 0x%02X\r\n", pmReadback);
 	  HAL_UART_Transmit(&huart2, (uint8_t*)text, strlen(text), 100);
   }
   /* USER CODE END 3 */
