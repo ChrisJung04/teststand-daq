@@ -1,0 +1,5 @@
+# ignore everything in Debug
+Debug/
+
+# ignores all in Release if added
+Release/
