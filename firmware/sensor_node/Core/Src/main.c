@@ -75,6 +75,7 @@ char msg[] = "hello\r\n";
 uint8_t who_am_i = 0;
 uint8_t pmSettings = 0x01;
 uint8_t pmReadback = 0;
+uint8_t rawSData[14];
 char text[32];
   /* USER CODE END 1 */
 
@@ -117,6 +118,29 @@ char text[32];
 	  HAL_UART_Transmit(&huart2, (uint8_t*)text, strlen(text), 100);
 	  sprintf(text, "pmReadback = 0x%02X\r\n", pmReadback);
 	  HAL_UART_Transmit(&huart2, (uint8_t*)text, strlen(text), 100);
+	  HAL_I2C_Mem_Read(&hi2c1, 0x68 <<  1, 0x3B, I2C_MEMADD_SIZE_8BIT, rawSData, 14, 100);
+	  int16_t accelX = (int16_t)(rawSData[0] << 8) | rawSData[1];
+	  int16_t accelY = (int16_t)(rawSData[2] << 8) | rawSData[3];
+	  int16_t accelZ= (int16_t)(rawSData[4] << 8) | rawSData[5];
+	  int16_t temp = (int16_t)(rawSData[6] << 8) | rawSData[7];
+	  int16_t gyroX = (int16_t)(rawSData[8] << 8) | rawSData[9];
+	  int16_t gyroY = (int16_t)(rawSData[10] << 8) | rawSData[11];
+	  int16_t gyroZ = (int16_t)(rawSData[12] << 8) | rawSData[13];
+	  sprintf(text, "accelX = %d\r\n", accelX);
+	  HAL_UART_Transmit(&huart2, (uint8_t*)text, strlen(text), 100);
+	  sprintf(text, "accelY = %d\r\n", accelY);
+	  HAL_UART_Transmit(&huart2, (uint8_t*)text, strlen(text), 100);
+	  sprintf(text, "accelZ = %d\r\n", accelZ);
+	  HAL_UART_Transmit(&huart2, (uint8_t*)text, strlen(text), 100);
+	  sprintf(text, "temp = %d\r\n", temp);
+	  HAL_UART_Transmit(&huart2, (uint8_t*)text, strlen(text), 100);
+	  sprintf(text, "gyroX = %d\r\n", gyroX);
+	  HAL_UART_Transmit(&huart2, (uint8_t*)text, strlen(text), 100);
+	  sprintf(text, "gyroY = %d\r\n", gyroY);
+	  HAL_UART_Transmit(&huart2, (uint8_t*)text, strlen(text), 100);
+	  sprintf(text, "gyroZ = %d\r\n", gyroZ);
+	  HAL_UART_Transmit(&huart2, (uint8_t*)text, strlen(text), 100);
+
   }
   /* USER CODE END 3 */
 }
