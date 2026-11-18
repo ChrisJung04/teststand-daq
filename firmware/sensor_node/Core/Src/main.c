@@ -22,7 +22,7 @@
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
 #include <string.h>
-#include <stdio.h>
+#include <stdlib.h>
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -32,7 +32,46 @@
 
 /* Private define ------------------------------------------------------------*/
 /* USER CODE BEGIN PD */
+/* MPU-6050 registers (MPU-6000/MPU-6050 Register Map, Rev 4.2) */
+#define MPU_ADDR               (0x68 << 1)
+#define MPU_REG_SMPLRT_DIV     0x19
+#define MPU_REG_CONFIG         0x1A
+#define MPU_REG_GYRO_CONFIG    0x1B
+#define MPU_REG_ACCEL_CONFIG   0x1C
+#define MPU_REG_ACCEL_XOUT_H   0x3B
+#define MPU_REG_PWR_MGMT_1     0x6B
+#define MPU_REG_WHO_AM_I       0x75
+#define MPU_WHO_AM_I_VALUE     0x68
 
+/* DLPF_CFG = 2 (~94/98 Hz bandwidth), Fs = 1 kHz, SMPLRT_DIV = 3 -> 250 Hz */
+#define MPU_DLPF_CFG           0x02
+#define MPU_SMPLRT_DIV         0x03
+#define SAMPLE_PERIOD_MS       4U
+
+/* Telemetry packet: 28 bytes, CRC16-CCITT over bytes 0..25 */
+#define PACKET_LEN             28U
+#define PACKET_SYNC0           0xA5
+#define PACKET_SYNC1           0x5A
+
+/* Status byte bits */
+#define STATUS_FAN_POWER       0x01
+#define STATUS_HEARTBEAT_OK    0x02
+#define STATUS_SENSOR_ERROR    0x04
+#define STATUS_LINK_ABORT      0x08
+
+/* Fan control: PWM on PB10 (TIM2_CH3, open-drain), MOSFET gate on PA9, tach on PA6 (TIM3_CH1) */
+#define FAN_PWM_HZ             25000U
+#define FAN_GATE_PORT          GPIOA
+#define FAN_GATE_PIN           GPIO_PIN_9
+#define TACH_PULSES_PER_REV    2U
+#define TACH_SLOT_MS           250U
+#define TACH_SLOTS             4U      /* RPM averaged over the last 1 s */
+
+/* Ground station must send a command at least this often while the fan is powered */
+#define HEARTBEAT_TIMEOUT_MS   500U
+
+#define RX_RING_SIZE           64U
+#define CMD_MAX_LEN            16U
 /* USER CODE END PD */
 
 /* Private macro -------------------------------------------------------------*/
@@ -46,7 +85,24 @@ I2C_HandleTypeDef hi2c1;
 UART_HandleTypeDef huart2;
 
 /* USER CODE BEGIN PV */
+static volatile uint8_t rxRing[RX_RING_SIZE];
+static volatile uint16_t rxHead = 0;
+static uint16_t rxTail = 0;
+static char cmdLine[CMD_MAX_LEN];
+static uint8_t cmdLen = 0;
 
+static uint32_t pwmPeriodTicks = 0;
+static uint8_t fanPowered = 0;
+static uint8_t fanDutyPct = 0;
+static uint8_t linkAbort = 0;
+static uint8_t sensorOk = 0;
+static uint32_t lastCommandMs = 0;
+
+static uint16_t tachSlotCounts[TACH_SLOTS];
+static uint8_t tachSlotIndex = 0;
+static uint16_t tachLastCount = 0;
+static uint32_t tachLastSlotMs = 0;
+static uint16_t fanRpm = 0;
 /* USER CODE END PV */
 
 /* Private function prototypes -----------------------------------------------*/
@@ -55,7 +111,19 @@ static void MX_GPIO_Init(void);
 static void MX_I2C1_Init(void);
 static void MX_USART2_UART_Init(void);
 /* USER CODE BEGIN PFP */
-
+static void MPU_Init(void);
+static uint8_t MPU_ReadRaw(uint8_t raw[14]);
+static void Fan_Init(void);
+static void Fan_SetDuty(uint8_t pct);
+static void Fan_SetPower(uint8_t on);
+static void Fan_Abort(uint8_t fromLinkLoss);
+static void Tach_Init(void);
+static void Tach_Update(uint32_t nowMs);
+static void Command_Init(void);
+static void Command_Poll(void);
+static void Command_Handle(const char *cmd);
+static uint16_t Crc16_Ccitt(const uint8_t *data, uint16_t len);
+static void Packet_Build(uint8_t *pkt, uint16_t seq, uint32_t timeMs, const uint8_t raw[14], uint8_t status);
 /* USER CODE END PFP */
 
 /* Private user code ---------------------------------------------------------*/
@@ -71,12 +139,10 @@ int main(void)
 {
 
   /* USER CODE BEGIN 1 */
-char msg[] = "hello\r\n";
-uint8_t who_am_i = 0;
-uint8_t pmSettings = 0x01;
-uint8_t pmReadback = 0;
-uint8_t rawSData[14];
-char text[32];
+  uint8_t rawData[14];
+  uint8_t packet[PACKET_LEN];
+  uint16_t sequence = 0;
+  uint32_t nextSampleMs = 0;
   /* USER CODE END 1 */
 
   /* MCU Configuration--------------------------------------------------------*/
@@ -100,9 +166,12 @@ char text[32];
   MX_I2C1_Init();
   MX_USART2_UART_Init();
   /* USER CODE BEGIN 2 */
-  HAL_I2C_Mem_Read(&hi2c1, 0x68 << 1, 0x75, I2C_MEMADD_SIZE_8BIT, &who_am_i, 1, 100);
-  HAL_I2C_Mem_Write(&hi2c1, 0x68 <<  1, 0x6B, I2C_MEMADD_SIZE_8BIT, &pmSettings, 1, 100);
-  HAL_I2C_Mem_Read(&hi2c1, 0x68 <<  1, 0x6B, I2C_MEMADD_SIZE_8BIT, &pmReadback, 1, 100);
+  /* Fan hardware comes up first so the gate is held low and the PWM line is driven low */
+  Fan_Init();
+  Tach_Init();
+  MPU_Init();
+  Command_Init();
+  nextSampleMs = HAL_GetTick();
   /* USER CODE END 2 */
 
   /* Infinite loop */
@@ -112,35 +181,49 @@ char text[32];
     /* USER CODE END WHILE */
 
     /* USER CODE BEGIN 3 */
-	  HAL_GPIO_TogglePin(LD2_GPIO_Port, LD2_Pin);
-	  HAL_Delay(500);
-	  sprintf(text, "WHO_AM_I = 0x%02X\r\n", who_am_i);
-	  HAL_UART_Transmit(&huart2, (uint8_t*)text, strlen(text), 100);
-	  sprintf(text, "pmReadback = 0x%02X\r\n", pmReadback);
-	  HAL_UART_Transmit(&huart2, (uint8_t*)text, strlen(text), 100);
-	  HAL_I2C_Mem_Read(&hi2c1, 0x68 <<  1, 0x3B, I2C_MEMADD_SIZE_8BIT, rawSData, 14, 100);
-	  int16_t accelX = (int16_t)(rawSData[0] << 8) | rawSData[1];
-	  int16_t accelY = (int16_t)(rawSData[2] << 8) | rawSData[3];
-	  int16_t accelZ= (int16_t)(rawSData[4] << 8) | rawSData[5];
-	  int16_t temp = (int16_t)(rawSData[6] << 8) | rawSData[7];
-	  int16_t gyroX = (int16_t)(rawSData[8] << 8) | rawSData[9];
-	  int16_t gyroY = (int16_t)(rawSData[10] << 8) | rawSData[11];
-	  int16_t gyroZ = (int16_t)(rawSData[12] << 8) | rawSData[13];
-	  sprintf(text, "accelX = %d\r\n", accelX);
-	  HAL_UART_Transmit(&huart2, (uint8_t*)text, strlen(text), 100);
-	  sprintf(text, "accelY = %d\r\n", accelY);
-	  HAL_UART_Transmit(&huart2, (uint8_t*)text, strlen(text), 100);
-	  sprintf(text, "accelZ = %d\r\n", accelZ);
-	  HAL_UART_Transmit(&huart2, (uint8_t*)text, strlen(text), 100);
-	  sprintf(text, "temp = %d\r\n", temp);
-	  HAL_UART_Transmit(&huart2, (uint8_t*)text, strlen(text), 100);
-	  sprintf(text, "gyroX = %d\r\n", gyroX);
-	  HAL_UART_Transmit(&huart2, (uint8_t*)text, strlen(text), 100);
-	  sprintf(text, "gyroY = %d\r\n", gyroY);
-	  HAL_UART_Transmit(&huart2, (uint8_t*)text, strlen(text), 100);
-	  sprintf(text, "gyroZ = %d\r\n", gyroZ);
-	  HAL_UART_Transmit(&huart2, (uint8_t*)text, strlen(text), 100);
+    uint32_t nowMs = HAL_GetTick();
 
+    Command_Poll();
+    Tach_Update(nowMs);
+
+    /* Link-loss failsafe: no command from the ground station while the fan is powered */
+    if (fanPowered && (nowMs - lastCommandMs) > HEARTBEAT_TIMEOUT_MS)
+    {
+      Fan_Abort(1);
+    }
+
+    if ((int32_t)(nowMs - nextSampleMs) >= 0)
+    {
+      nextSampleMs += SAMPLE_PERIOD_MS;
+      /* If the loop stalled, resync instead of sending a burst of late samples */
+      if ((int32_t)(nowMs - nextSampleMs) > (int32_t)(10U * SAMPLE_PERIOD_MS))
+      {
+        nextSampleMs = nowMs + SAMPLE_PERIOD_MS;
+      }
+
+      uint8_t status = 0;
+      if (!MPU_ReadRaw(rawData))
+      {
+        memset(rawData, 0, sizeof(rawData));
+        status |= STATUS_SENSOR_ERROR;
+      }
+      if (fanPowered)
+      {
+        status |= STATUS_FAN_POWER;
+      }
+      if ((nowMs - lastCommandMs) <= HEARTBEAT_TIMEOUT_MS)
+      {
+        status |= STATUS_HEARTBEAT_OK;
+      }
+      if (linkAbort)
+      {
+        status |= STATUS_LINK_ABORT;
+      }
+
+      Packet_Build(packet, sequence, nowMs, rawData, status);
+      HAL_UART_Transmit(&huart2, packet, PACKET_LEN, 10);
+      sequence++;
+    }
   }
   /* USER CODE END 3 */
 }
@@ -221,7 +304,13 @@ static void MX_I2C1_Init(void)
     Error_Handler();
   }
   /* USER CODE BEGIN I2C1_Init 2 */
-
+  /* Fast mode (400 kHz) so a 14-byte burst read fits inside the 4 ms sample period */
+  hi2c1.Init.ClockSpeed = 400000;
+  hi2c1.Init.DutyCycle = I2C_DUTYCYCLE_2;
+  if (HAL_I2C_Init(&hi2c1) != HAL_OK)
+  {
+    Error_Handler();
+  }
   /* USER CODE END I2C1_Init 2 */
 
 }
@@ -299,7 +388,297 @@ static void MX_GPIO_Init(void)
 }
 
 /* USER CODE BEGIN 4 */
+/* ---------------- MPU-6050 ---------------- */
 
+static void MPU_WriteReg(uint8_t reg, uint8_t value)
+{
+  HAL_I2C_Mem_Write(&hi2c1, MPU_ADDR, reg, I2C_MEMADD_SIZE_8BIT, &value, 1, 10);
+}
+
+static void MPU_Init(void)
+{
+  uint8_t whoAmI = 0;
+
+  MPU_WriteReg(MPU_REG_PWR_MGMT_1, 0x80);   /* device reset */
+  HAL_Delay(100);
+  MPU_WriteReg(MPU_REG_PWR_MGMT_1, 0x01);   /* wake, clock from gyro X PLL */
+  HAL_Delay(10);
+  MPU_WriteReg(MPU_REG_SMPLRT_DIV, MPU_SMPLRT_DIV);
+  MPU_WriteReg(MPU_REG_CONFIG, MPU_DLPF_CFG);
+  MPU_WriteReg(MPU_REG_GYRO_CONFIG, 0x00);  /* +/-250 deg/s */
+  MPU_WriteReg(MPU_REG_ACCEL_CONFIG, 0x00); /* +/-2 g */
+
+  if (HAL_I2C_Mem_Read(&hi2c1, MPU_ADDR, MPU_REG_WHO_AM_I, I2C_MEMADD_SIZE_8BIT, &whoAmI, 1, 10) == HAL_OK
+      && whoAmI == MPU_WHO_AM_I_VALUE)
+  {
+    sensorOk = 1;
+  }
+}
+
+/* Burst-read accel XYZ, temp, gyro XYZ (14 bytes, big-endian as sent by the sensor) */
+static uint8_t MPU_ReadRaw(uint8_t raw[14])
+{
+  if (!sensorOk)
+  {
+    return 0;
+  }
+  return HAL_I2C_Mem_Read(&hi2c1, MPU_ADDR, MPU_REG_ACCEL_XOUT_H, I2C_MEMADD_SIZE_8BIT, raw, 14, 5) == HAL_OK;
+}
+
+/* ---------------- Fan control ---------------- */
+
+static void Fan_Init(void)
+{
+  GPIO_InitTypeDef gpio = {0};
+  uint32_t timerClockHz;
+
+  /* MOSFET gate: push-pull output, starts low so the fan is unpowered */
+  HAL_GPIO_WritePin(FAN_GATE_PORT, FAN_GATE_PIN, GPIO_PIN_RESET);
+  gpio.Pin = FAN_GATE_PIN;
+  gpio.Mode = GPIO_MODE_OUTPUT_PP;
+  gpio.Pull = GPIO_NOPULL;
+  gpio.Speed = GPIO_SPEED_FREQ_LOW;
+  HAL_GPIO_Init(FAN_GATE_PORT, &gpio);
+
+  /* PWM pin: open-drain so the fan's own pull-up supplies the high level (PB10 is 5 V tolerant) */
+  gpio.Pin = GPIO_PIN_10;
+  gpio.Mode = GPIO_MODE_AF_OD;
+  gpio.Pull = GPIO_NOPULL;
+  gpio.Speed = GPIO_SPEED_FREQ_LOW;
+  gpio.Alternate = GPIO_AF1_TIM2;
+  HAL_GPIO_Init(GPIOB, &gpio);
+
+  /* TIM2 runs from APB1; the timer clock is doubled whenever the APB1 prescaler is not 1 */
+  __HAL_RCC_TIM2_CLK_ENABLE();
+  timerClockHz = HAL_RCC_GetPCLK1Freq();
+  if ((RCC->CFGR & RCC_CFGR_PPRE1) != RCC_CFGR_PPRE1_DIV1)
+  {
+    timerClockHz *= 2U;
+  }
+  pwmPeriodTicks = timerClockHz / FAN_PWM_HZ;
+
+  TIM2->CR1 = 0;
+  TIM2->PSC = 0;
+  TIM2->ARR = pwmPeriodTicks - 1U;
+  TIM2->CCR3 = 0;                                                     /* 0 % duty = line held low */
+  TIM2->CCMR2 = TIM_CCMR2_OC3M_2 | TIM_CCMR2_OC3M_1 | TIM_CCMR2_OC3PE; /* PWM mode 1 */
+  TIM2->CCER = TIM_CCER_CC3E;
+  TIM2->EGR = TIM_EGR_UG;
+  TIM2->CR1 = TIM_CR1_ARPE | TIM_CR1_CEN;
+
+  Fan_SetPower(0);
+}
+
+static void Fan_SetDuty(uint8_t pct)
+{
+  if (pct > 100U)
+  {
+    pct = 100U;
+  }
+  fanDutyPct = pct;
+  TIM2->CCR3 = (pwmPeriodTicks * pct) / 100U;
+}
+
+static void Fan_SetPower(uint8_t on)
+{
+  if (on)
+  {
+    HAL_GPIO_WritePin(FAN_GATE_PORT, FAN_GATE_PIN, GPIO_PIN_SET);
+    HAL_GPIO_WritePin(LD2_GPIO_Port, LD2_Pin, GPIO_PIN_SET);
+    fanPowered = 1;
+    linkAbort = 0;
+  }
+  else
+  {
+    /* Pull the PWM line low before the fan's ground is disconnected */
+    Fan_SetDuty(0);
+    HAL_GPIO_WritePin(FAN_GATE_PORT, FAN_GATE_PIN, GPIO_PIN_RESET);
+    HAL_GPIO_WritePin(LD2_GPIO_Port, LD2_Pin, GPIO_PIN_RESET);
+    fanPowered = 0;
+  }
+}
+
+static void Fan_Abort(uint8_t fromLinkLoss)
+{
+  Fan_SetPower(0);
+  if (fromLinkLoss)
+  {
+    linkAbort = 1;
+  }
+}
+
+/* ---------------- Tachometer ---------------- */
+
+/* TIM3 counts tach edges in hardware: external clock mode 1 on TI1 (PA6) */
+static void Tach_Init(void)
+{
+  GPIO_InitTypeDef gpio = {0};
+
+  gpio.Pin = GPIO_PIN_6;
+  gpio.Mode = GPIO_MODE_AF_PP;
+  gpio.Pull = GPIO_PULLUP;            /* tach output is open-collector */
+  gpio.Speed = GPIO_SPEED_FREQ_LOW;
+  gpio.Alternate = GPIO_AF2_TIM3;
+  HAL_GPIO_Init(GPIOA, &gpio);
+
+  __HAL_RCC_TIM3_CLK_ENABLE();
+  TIM3->CR1 = 0;
+  TIM3->PSC = 0;
+  TIM3->ARR = 0xFFFF;
+  TIM3->CCMR1 = TIM_CCMR1_CC1S_0 | TIM_CCMR1_IC1F;                       /* TI1 input, max filter */
+  TIM3->CCER = 0;                                                         /* rising edge */
+  TIM3->SMCR = TIM_SMCR_TS_2 | TIM_SMCR_TS_0                              /* trigger = TI1FP1 */
+             | TIM_SMCR_SMS_2 | TIM_SMCR_SMS_1 | TIM_SMCR_SMS_0;          /* external clock mode 1 */
+  TIM3->CNT = 0;
+  TIM3->CR1 = TIM_CR1_CEN;
+
+  tachLastCount = 0;
+  tachLastSlotMs = HAL_GetTick();
+}
+
+static void Tach_Update(uint32_t nowMs)
+{
+  if ((nowMs - tachLastSlotMs) < TACH_SLOT_MS)
+  {
+    return;
+  }
+  tachLastSlotMs += TACH_SLOT_MS;
+
+  uint16_t count = (uint16_t)TIM3->CNT;
+  tachSlotCounts[tachSlotIndex] = (uint16_t)(count - tachLastCount);
+  tachLastCount = count;
+  tachSlotIndex = (uint8_t)((tachSlotIndex + 1U) % TACH_SLOTS);
+
+  uint32_t pulses = 0;
+  for (uint8_t i = 0; i < TACH_SLOTS; i++)
+  {
+    pulses += tachSlotCounts[i];
+  }
+  /* pulses over 1 s -> revolutions per minute */
+  fanRpm = (uint16_t)((pulses * 60U) / TACH_PULSES_PER_REV);
+}
+
+/* ---------------- Commands from the ground station ---------------- */
+
+/* Line-based ASCII commands: H (heartbeat), P1/P0 (fan power), D<0-100> (duty %), A (abort) */
+static void Command_Init(void)
+{
+  __HAL_UART_ENABLE_IT(&huart2, UART_IT_RXNE);
+  HAL_NVIC_SetPriority(USART2_IRQn, 0, 0);
+  HAL_NVIC_EnableIRQ(USART2_IRQn);
+}
+
+void USART2_IRQHandler(void)
+{
+  uint32_t sr = USART2->SR;
+  if (sr & (USART_SR_RXNE | USART_SR_ORE))
+  {
+    uint8_t byte = (uint8_t)USART2->DR;   /* reading DR clears RXNE and ORE */
+    uint16_t next = (uint16_t)((rxHead + 1U) % RX_RING_SIZE);
+    if (next != rxTail)
+    {
+      rxRing[rxHead] = byte;
+      rxHead = next;
+    }
+  }
+}
+
+static void Command_Poll(void)
+{
+  while (rxTail != rxHead)
+  {
+    char c = (char)rxRing[rxTail];
+    rxTail = (uint16_t)((rxTail + 1U) % RX_RING_SIZE);
+
+    if (c == '\n' || c == '\r')
+    {
+      if (cmdLen > 0U)
+      {
+        cmdLine[cmdLen] = '\0';
+        Command_Handle(cmdLine);
+        cmdLen = 0;
+      }
+    }
+    else if (cmdLen < (CMD_MAX_LEN - 1U))
+    {
+      cmdLine[cmdLen++] = c;
+    }
+    else
+    {
+      cmdLen = 0;   /* overlong line, drop it */
+    }
+  }
+}
+
+static void Command_Handle(const char *cmd)
+{
+  lastCommandMs = HAL_GetTick();
+
+  switch (cmd[0])
+  {
+    case 'H':
+      break;
+    case 'A':
+      Fan_Abort(0);
+      break;
+    case 'P':
+      if (cmd[1] == '1')
+      {
+        Fan_SetPower(1);
+      }
+      else
+      {
+        Fan_SetPower(0);
+      }
+      break;
+    case 'D':
+      if (fanPowered)
+      {
+        Fan_SetDuty((uint8_t)atoi(&cmd[1]));
+      }
+      break;
+    default:
+      break;
+  }
+}
+
+/* ---------------- Telemetry packet ---------------- */
+
+static uint16_t Crc16_Ccitt(const uint8_t *data, uint16_t len)
+{
+  uint16_t crc = 0xFFFF;
+  for (uint16_t i = 0; i < len; i++)
+  {
+    crc ^= (uint16_t)data[i] << 8;
+    for (uint8_t bit = 0; bit < 8U; bit++)
+    {
+      crc = (crc & 0x8000U) ? (uint16_t)((crc << 1) ^ 0x1021U) : (uint16_t)(crc << 1);
+    }
+  }
+  return crc;
+}
+
+/* Layout: sync(2) seq(2) time_ms(4) raw sensor(14) rpm(2) status(1) duty(1) crc(2); multi-byte fields little-endian */
+static void Packet_Build(uint8_t *pkt, uint16_t seq, uint32_t timeMs, const uint8_t raw[14], uint8_t status)
+{
+  pkt[0] = PACKET_SYNC0;
+  pkt[1] = PACKET_SYNC1;
+  pkt[2] = (uint8_t)(seq & 0xFF);
+  pkt[3] = (uint8_t)(seq >> 8);
+  pkt[4] = (uint8_t)(timeMs & 0xFF);
+  pkt[5] = (uint8_t)(timeMs >> 8);
+  pkt[6] = (uint8_t)(timeMs >> 16);
+  pkt[7] = (uint8_t)(timeMs >> 24);
+  memcpy(&pkt[8], raw, 14);
+  pkt[22] = (uint8_t)(fanRpm & 0xFF);
+  pkt[23] = (uint8_t)(fanRpm >> 8);
+  pkt[24] = status;
+  pkt[25] = fanDutyPct;
+
+  uint16_t crc = Crc16_Ccitt(pkt, 26);
+  pkt[26] = (uint8_t)(crc & 0xFF);
+  pkt[27] = (uint8_t)(crc >> 8);
+}
 /* USER CODE END 4 */
 
 /**

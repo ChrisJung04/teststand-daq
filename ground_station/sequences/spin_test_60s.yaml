@@ -1,0 +1,8 @@
+# Example from the Design Specification (Figure 5)
+name: spin_test_60s
+limits:
+  vibration_g: 1.2        # abort if vibration passes 1.2 g
+steps:
+  - {name: spin_up,      fan: on, hold_s: 20}
+  - {name: steady_state, fan: on, hold_s: 30}
+  - {name: spin_down,    fan: off, hold_s: 10}

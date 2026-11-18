@@ -1,0 +1,12 @@
+# Short poster demo: calibrate, step the throttle up, then spin down
+name: throttle_demo
+calibrate_s: 2
+limits:
+  vibration_g: 0.5        # abort if vibration passes 0.5 g (a firm tap on the fan frame)
+  gyro_dps: 200           # abort if the frame rotates faster than 200 deg/s
+  temp_c: 60              # abort if the sensor passes 60 C
+steps:
+  - {name: low_power,   fan: on,  duty: 30,  hold_s: 8}
+  - {name: mid_power,   fan: on,  duty: 60,  hold_s: 8}
+  - {name: full_power,  fan: on,  duty: 100, hold_s: 10}
+  - {name: spin_down,   fan: off,            hold_s: 5}
