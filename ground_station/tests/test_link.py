@@ -13,6 +13,7 @@ def run_link(seconds, injector, port_offset=0):
     board = SimulatedBoard(seed=3)
     out = queue.Queue()
     link = Link(board, injector, [out], udp_port=PORT + port_offset)
+    link.receiver.stats.WARMUP_PACKETS = 0
     link.start()
     time.sleep(seconds)
     link.stop()

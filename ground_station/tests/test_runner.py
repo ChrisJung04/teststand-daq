@@ -107,6 +107,29 @@ def test_stalled_fan_aborts_after_settle_time(tmp_path):
     assert "rpm" in rig.runner.abort_reason
 
 
+def test_rpm_min_and_max_share_the_fan_rpm_channel():
+    seq = rn.parse_sequence(SEQ.replace("rpm_min: 500", "rpm_min: 500\n  rpm_max: 3500"))
+    assert seq.channel_limits()["fan_rpm"] == (500.0, 3500.0)
+
+
+def test_unbelievable_tach_reading_aborts(tmp_path):
+    # no 12 V on the fan: the floating tach line reads tens of thousands of rpm
+    rig = Rig(tmp_path, SEQ.replace("rpm_min: 500", "rpm_min: 500\n  rpm_max: 3500"))
+    rig.step(1.1)
+    rig.step(0.2, rpm=47000)
+    assert rig.runner.state == rn.ABORTED
+    assert "not believable" in rig.runner.abort_reason
+
+
+def test_normal_fan_speeds_pass_both_rpm_limits(tmp_path):
+    # spin step held past the 4 s settle time so rpm_min is actually checked
+    text = SEQ.replace("rpm_min: 500", "rpm_min: 500\n  rpm_max: 3500").replace("hold_s: 2}", "hold_s: 6}")
+    rig = Rig(tmp_path, text)
+    rig.step(1.1)
+    rig.step(8.0, rpm=2650)
+    assert rig.runner.state == rn.COMPLETE
+
+
 def test_telemetry_loss_aborts(tmp_path):
     rig = Rig(tmp_path)
     rig.step(1.1)
@@ -119,6 +142,15 @@ def test_node_failsafe_flag_aborts(tmp_path):
     rig = Rig(tmp_path)
     rig.step(1.1)
     rig.step(0.01, status=protocol.STATUS_LINK_ABORT)
+    assert rig.runner.state == rn.ABORTED
+
+
+def test_stale_failsafe_flag_from_before_the_run_is_ignored(tmp_path):
+    rig = Rig(tmp_path)
+    rig.step(1.1, status=protocol.STATUS_LINK_ABORT)   # flag still latched from an earlier session
+    rig.step(0.2)                                       # fan powered on, flag clears
+    assert rig.runner.state == rn.RUNNING
+    rig.step(0.01, status=protocol.STATUS_LINK_ABORT)   # a new trip during the run still aborts
     assert rig.runner.state == rn.ABORTED
 
 

@@ -6,6 +6,7 @@ import os
 import queue
 import time
 
+import numpy as np
 import pyqtgraph as pg
 from pyqtgraph.Qt import QtCore, QtGui, QtWidgets
 
@@ -15,7 +16,9 @@ from .storage import RunStore, SampleLogger
 
 PLOT_SECONDS = 10
 PLOT_POINTS = PLOT_SECONDS * 250
-GUI_PERIOD_MS = 50
+GUI_PERIOD_MS = 50          # drain packets and run the test runner at 20 Hz
+PLOT_EVERY_N_TICKS = 2      # redraw the plots at 10 Hz
+MAX_LOG_LINES = 300
 
 
 class Dashboard(QtWidgets.QMainWindow):
@@ -44,7 +47,8 @@ class Dashboard(QtWidgets.QMainWindow):
         self._seen_lost = 0
         self._seen_corrupt = 0
         self._last_fault_check = 0.0
-        self._t0 = time.time()
+        self._tick = 0
+        self._board_t0: float | None = None
 
         self._build_ui()
         self._load_sequence_list()
@@ -126,7 +130,7 @@ class Dashboard(QtWidgets.QMainWindow):
 
         plots = pg.GraphicsLayoutWidget()
         layout.addWidget(plots, 1)
-        pg.setConfigOptions(antialias=True)
+        pg.setConfigOptions(antialias=False)
 
         self.p_vib = plots.addPlot(row=0, col=0, title="Vibration (g, deviation from 1 g baseline)")
         self.c_vib = self.p_vib.plot(pen=pg.mkPen("#ffb300", width=1.5))
@@ -144,6 +148,9 @@ class Dashboard(QtWidgets.QMainWindow):
         self.c_rpm = self.p_rpm.plot(pen=pg.mkPen("#ab47bc", width=2))
         for p in (self.p_vib, self.p_gyro, self.p_rpm):
             p.showGrid(x=True, y=True, alpha=0.3)
+            # draw at most about one point per screen pixel instead of all 2,500
+            p.setDownsampling(auto=True, mode="peak")
+            p.setClipToView(True)
             p.setLabel("bottom", "time (s)")
         self.p_gyro.setXLink(self.p_vib)
         self.p_rpm.setXLink(self.p_vib)
@@ -200,7 +207,12 @@ class Dashboard(QtWidgets.QMainWindow):
                 break
             self.runner.on_packet(host_t, pkt)
             m = self.runner.metrics
-            self._t.append(host_t - self._t0)
+            board_s = pkt.time_ms / 1000.0
+            if self._board_t0 is None or board_s < self._board_t0:
+                self._board_t0 = board_s      # first packet, or the board restarted
+                for d in (self._t, self._vib, self._gx, self._gy, self._gz, self._rpm):
+                    d.clear()
+            self._t.append(board_s - self._board_t0)
             self._vib.append(m.vibration_g)
             self._gx.append(m.gyro[0])
             self._gy.append(m.gyro[1])
@@ -212,7 +224,8 @@ class Dashboard(QtWidgets.QMainWindow):
         if now - self._last_fault_check >= 1.0:
             self._last_fault_check = now
             self._log_link_faults()
-        self._refresh(now)
+        self._tick += 1
+        self._refresh(now, plots=self._tick % PLOT_EVERY_N_TICKS == 0)
 
     def _log_link_faults(self) -> None:
         stats = self.link.stats
@@ -227,13 +240,12 @@ class Dashboard(QtWidgets.QMainWindow):
             self._log(text)
             self._seen_lost, self._seen_corrupt = stats.lost, stats.corrupt
 
-    def _refresh(self, now: float) -> None:
-        t = list(self._t)
-        self.c_vib.setData(t, list(self._vib))
-        self.c_gx.setData(t, list(self._gx))
-        self.c_gy.setData(t, list(self._gy))
-        self.c_gz.setData(t, list(self._gz))
-        self.c_rpm.setData(t, list(self._rpm))
+    def _refresh(self, now: float, plots: bool = True) -> None:
+        if plots and self._t:
+            t = np.fromiter(self._t, float, len(self._t))
+            for curve, data in ((self.c_vib, self._vib), (self.c_gx, self._gx), (self.c_gy, self._gy),
+                                (self.c_gz, self._gz), (self.c_rpm, self._rpm)):
+                curve.setData(t, np.fromiter(data, float, len(data)), skipFiniteCheck=True)
 
         r = self.runner
         colors = {rn.IDLE: "#555", rn.CALIBRATING: "#f9a825", rn.RUNNING: "#2e7d32",
@@ -260,7 +272,7 @@ class Dashboard(QtWidgets.QMainWindow):
         if last is None:
             self.lbl_age.setText("waiting for data")
         else:
-            age_ms = (now - last) * 1000
+            age_ms = max(0.0, (now - last) * 1000)
             self.lbl_age.setText(f"{age_ms:.0f} ms ago")
             self.lbl_age.setStyleSheet("color:#c62828; font-weight:bold;" if age_ms > 500 else "")
         if self.link.bridge.error:
@@ -268,7 +280,7 @@ class Dashboard(QtWidgets.QMainWindow):
 
         pkt = self._last_pkt
         if pkt is not None:
-            self.lbl_fan.setText(f"{'POWERED' if pkt.fan_powered else 'off'}, duty {pkt.duty}%")
+            self.lbl_fan.setText(f"{'commanded ON' if pkt.fan_powered else 'off'}, duty {pkt.duty}%")
             self.lbl_rpm.setText(f"{r.metrics.rpm:.0f} rpm")
             self.lbl_vib.setText(f"{r.metrics.vibration_g:.3f} g")
             self.lbl_temp.setText(f"{r.metrics.temp_c:.1f} C")
@@ -278,6 +290,8 @@ class Dashboard(QtWidgets.QMainWindow):
     def _log(self, text: str) -> None:
         stamp = time.strftime("%H:%M:%S")
         self.log_list.addItem(f"{stamp}  {text}")
+        while self.log_list.count() > MAX_LOG_LINES:
+            self.log_list.takeItem(0)
         self.log_list.scrollToBottom()
 
     def closeEvent(self, event) -> None:

@@ -5,6 +5,8 @@ limits:
   vibration_g: 0.5        # abort if vibration passes 0.5 g (a firm tap on the fan frame)
   gyro_dps: 200           # abort if the frame rotates faster than 200 deg/s
   temp_c: 60              # abort if the sensor passes 60 C
+  rpm_min: 500            # abort if a powered fan isn't spinning (checked 4 s into each step)
+  rpm_max: 3500           # abort if the tach reads faster than this fan can spin
 steps:
   - {name: low_power,   fan: on,  duty: 30,  hold_s: 8}
   - {name: mid_power,   fan: on,  duty: 60,  hold_s: 8}

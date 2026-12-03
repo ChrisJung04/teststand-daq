@@ -2,6 +2,8 @@
 name: spin_test_60s
 limits:
   vibration_g: 1.2        # abort if vibration passes 1.2 g
+  rpm_min: 500            # abort if a powered fan isn't spinning (checked 4 s into each step)
+  rpm_max: 3500           # abort if the tach reads faster than this fan can spin
 steps:
   - {name: spin_up,      fan: on, hold_s: 20}
   - {name: steady_state, fan: on, hold_s: 30}

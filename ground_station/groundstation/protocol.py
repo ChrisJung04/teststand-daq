@@ -134,6 +134,10 @@ class FrameParser:
 class LinkStats:
     """Counts good, lost and corrupt packets using the sequence number and CRC."""
 
+    # Gaps in the first packets after connecting come from data buffered before the
+    # port was opened, not from the link, so they resync the count instead of adding to it.
+    WARMUP_PACKETS = 50
+
     def __init__(self) -> None:
         self.received = 0
         self.lost = 0
@@ -151,7 +155,7 @@ class LinkStats:
             if gap > 1000:
                 # sequence jumped backwards or far ahead: the board restarted
                 self.resets += 1
-            else:
+            elif self.received >= self.WARMUP_PACKETS:
                 self.lost += gap
         self._last_seq = pkt.seq
         self.received += 1

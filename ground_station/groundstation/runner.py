@@ -3,7 +3,7 @@
 States: IDLE -> CALIBRATING -> RUNNING -> COMPLETE or ABORTED
 
 Abort causes: a redline crossed, loss of telemetry, a failsafe/sensor error reported
-by the node, or the operator pressing Abort.
+by the node, a fan that doesn't respond to its commands, or the operator pressing Abort.
 """
 from __future__ import annotations
 
@@ -29,6 +29,7 @@ LIMIT_CHANNELS = {
     "gyro_dps": (["gyro_x", "gyro_y", "gyro_z"], "max"),
     "temp_c": (["temp"], "max"),
     "rpm_min": (["fan_rpm"], "min"),
+    "rpm_max": (["fan_rpm"], "max"),
 }
 
 
@@ -53,7 +54,8 @@ class Sequence:
         for key, value in self.limits.items():
             channels, kind = LIMIT_CHANNELS[key]
             for ch in channels:
-                out[ch] = (value, None) if kind == "min" else (None, value)
+                lo, hi = out.get(ch, (None, None))
+                out[ch] = (value, hi) if kind == "min" else (lo, value)
         return out
 
 
@@ -118,6 +120,9 @@ class TestRunner:
         self._cal_start = 0.0
         self._over_count: dict[str, int] = {}
         self._last_packet = 0.0
+        # The node latches its failsafe flag until the fan is next powered on, so a flag
+        # left over from before this run must not abort it. Only a new 0 -> 1 edge counts.
+        self._prev_link_abort = True
 
     # ---------- control ----------
     @property
@@ -134,6 +139,7 @@ class TestRunner:
         self._cal = []
         self._cal_start = now
         self._last_packet = now
+        self._prev_link_abort = True
         self.step_idx = -1
         self.step_id = None
         if self.store:
@@ -179,7 +185,9 @@ class TestRunner:
         if pkt.sensor_error:
             self.abort("sensor read error reported by the node", "abort_sensor")
             return
-        if pkt.link_abort:
+        new_failsafe = pkt.link_abort and not self._prev_link_abort
+        self._prev_link_abort = pkt.link_abort
+        if new_failsafe:
             self.abort("node failsafe tripped (lost commands from the ground station)", "abort_link")
             return
         if self.state == CALIBRATING:
@@ -251,9 +259,17 @@ class TestRunner:
         if "temp_c" in limits:
             checks.append(("temp_c", m.temp_c > limits["temp_c"],
                            f"temperature {m.temp_c:.1f} C > {limits['temp_c']:g} C", "temp"))
+        # The fan state on the node is only what we commanded. The tach is the only proof the
+        # fan actually responded, so a powered step checks it is spinning (rpm_min) and that the
+        # reading is believable (rpm_max). With no 12 V the tach line floats and counts noise.
         if "rpm_min" in limits and step.fan and step.duty > 0 and now - self.step_started > RPM_SETTLE_S:
             checks.append(("rpm_min", m.rpm < limits["rpm_min"],
-                           f"fan speed {m.rpm:.0f} rpm < {limits['rpm_min']:g} rpm", "fan_rpm"))
+                           f"fan speed {m.rpm:.0f} rpm < {limits['rpm_min']:g} rpm "
+                           f"(fan not responding, check the 12 V supply)", "fan_rpm"))
+        if "rpm_max" in limits:
+            checks.append(("rpm_max", m.rpm > limits["rpm_max"],
+                           f"fan speed {m.rpm:.0f} rpm > {limits['rpm_max']:g} rpm "
+                           f"(tach reading not believable, check the 12 V supply and tach wire)", "fan_rpm"))
         for key, over, text, channel in checks:
             count = self._over_count.get(key, 0) + 1 if over else 0
             self._over_count[key] = count

@@ -183,4 +183,6 @@ def open_serial(port_name: str | None):
             ports = ", ".join(p.device for p in list_ports.comports()) or "none"
             raise RuntimeError(f"No ST-Link serial port found (ports: {ports}). Use --port COMx.")
         port_name = candidates[0]
-    return serial.Serial(port_name, 115200, timeout=0.05)
+    port = serial.Serial(port_name, 115200, timeout=0.05)
+    port.reset_input_buffer()     # drop bytes queued before we connected
+    return port

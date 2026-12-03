@@ -48,6 +48,7 @@ def test_parser_resyncs_through_garbage_and_split_reads():
 
 def test_stats_count_lost_and_corrupt():
     stats = protocol.LinkStats()
+    stats.WARMUP_PACKETS = 0
     bad = bytearray(make(3))
     bad[20] ^= 0xFF
     for frame in [make(0), make(1), bytes(bad), make(4), make(5)]:
@@ -59,6 +60,7 @@ def test_stats_count_lost_and_corrupt():
 
 def test_sequence_wraparound_is_not_a_loss():
     stats = protocol.LinkStats()
+    stats.WARMUP_PACKETS = 0
     for seq in (65534, 65535, 0, 1):
         stats.check(make(seq))
     assert stats.lost == 0 and stats.received == 4
@@ -67,6 +69,7 @@ def test_sequence_wraparound_is_not_a_loss():
 def test_fault_injector_drops_and_corrupts_are_all_detected():
     inj = FaultInjector(drop_rate=0.05, corrupt_rate=0.05, _rng=random.Random(1))
     stats = protocol.LinkStats()
+    stats.WARMUP_PACKETS = 0
     for seq in range(2000):
         out = inj.apply(make(seq))
         if out is not None:
@@ -76,6 +79,15 @@ def test_fault_injector_drops_and_corrupts_are_all_detected():
     # every dropped or corrupted packet shows up as a missing sequence number
     assert stats.lost == inj.dropped + inj.corrupted
     assert stats.received == 2001 - inj.dropped - inj.corrupted
+
+
+def test_gap_right_after_connecting_is_not_counted_as_loss():
+    stats = protocol.LinkStats()
+    for seq in list(range(10)) + list(range(400, 600)):   # stale buffer, then live data
+        stats.check(make(seq))
+    assert stats.lost == 0
+    stats.check(make(605))                                 # a real gap later is counted
+    assert stats.lost == 5                                 # 600-604 missing
 
 
 def test_commands():
