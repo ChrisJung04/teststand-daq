@@ -47,3 +47,30 @@ def test_node_failsafe_cuts_fan_when_heartbeat_stops():
     while time.monotonic() < deadline:
         board.read(64)
     assert not board.powered and board.link_abort
+
+
+class UnpluggedBoard(SimulatedBoard):
+    """A simulated board whose USB cable gets pulled after a set number of reads."""
+
+    def __init__(self, reads_before_unplug, **kw):
+        super().__init__(**kw)
+        self.reads_left = reads_before_unplug
+
+    def read(self, size=1):
+        self.reads_left -= 1
+        if self.reads_left < 0:
+            raise OSError("device disconnected")
+        return super().read(size)
+
+
+def test_link_reconnects_after_cable_is_pulled():
+    out = queue.Queue()
+    link = Link(UnpluggedBoard(50, seed=5), FaultInjector(), [out], udp_port=PORT + 2,
+                reopen=lambda: SimulatedBoard(seed=6))
+    link.start()
+    time.sleep(1.5)
+    out.queue.clear()
+    time.sleep(0.5)
+    link.stop()
+    assert link.bridge.reconnects == 1
+    assert not out.empty()          # packets flow again after the reconnect

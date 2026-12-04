@@ -27,6 +27,7 @@ def main(argv: list[str] | None = None) -> int:
     os.makedirs(os.path.dirname(os.path.abspath(args.db)), exist_ok=True)
 
     simulator = None
+    reopen = None
     if args.simulate:
         from .simulator import SimulatedBoard
         simulator = SimulatedBoard()
@@ -37,11 +38,13 @@ def main(argv: list[str] | None = None) -> int:
         except Exception as exc:
             print(f"Could not open serial port: {exc}", file=sys.stderr)
             return 1
+        # after a pulled cable, look for the board again (it may come back on a different COM port)
+        reopen = lambda: open_serial(args.port)
 
     gui_queue: queue.Queue = queue.Queue()
     db_queue: queue.Queue = queue.Queue()
     injector = FaultInjector(drop_rate=args.inject_drop, corrupt_rate=args.inject_corrupt)
-    link = Link(port, injector, [gui_queue, db_queue])
+    link = Link(port, injector, [gui_queue, db_queue], reopen=reopen)
     logger = SampleLogger(args.db, db_queue)
     store = RunStore(args.db)
 
@@ -53,7 +56,7 @@ def main(argv: list[str] | None = None) -> int:
     logger.start()
     suffix = "  [SIMULATED SENSOR NODE]" if simulator else f"  [{getattr(port, 'port', '')}]"
     window = Dashboard(link, gui_queue, logger, store, args.sequences, suffix, simulator)
-    window.show()
+    window.showMaximized()
     return app.exec()
 
 

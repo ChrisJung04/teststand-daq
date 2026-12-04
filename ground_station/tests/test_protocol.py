@@ -95,3 +95,15 @@ def test_commands():
     assert protocol.cmd_duty(-5) == b"D0\n"
     assert protocol.cmd_power(True) == b"P1\n"
     assert protocol.cmd_abort() == b"A\n"
+
+
+def test_chopped_frame_right_after_connecting_is_not_counted_as_corrupt():
+    stats = protocol.LinkStats()
+    good = protocol.encode_packet(0, 0, (0,) * 7, 0, 0, 0)
+    chopped = good[:10] + bytes(18)              # start of a frame with its middle missing
+    assert stats.check(chopped) is None
+    assert stats.corrupt == 0 and stats.warmup_discarded == 1
+    for seq in range(protocol.LinkStats.WARMUP_PACKETS):
+        stats.check(protocol.encode_packet(seq, seq * 4, (0,) * 7, 0, 0, 0))
+    assert stats.check(chopped) is None          # after the warm-up it counts
+    assert stats.corrupt == 1

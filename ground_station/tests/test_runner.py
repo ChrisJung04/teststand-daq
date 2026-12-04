@@ -118,7 +118,7 @@ def test_unbelievable_tach_reading_aborts(tmp_path):
     rig.step(1.1)
     rig.step(0.2, rpm=47000)
     assert rig.runner.state == rn.ABORTED
-    assert "not believable" in rig.runner.abort_reason
+    assert "above the" in rig.runner.abort_reason
 
 
 def test_normal_fan_speeds_pass_both_rpm_limits(tmp_path):
@@ -160,3 +160,16 @@ def test_manual_abort(tmp_path):
     rig.runner.abort("operator pressed ABORT")
     assert rig.runner.state == rn.ABORTED
     assert rig.sent[-2:] == [protocol.cmd_abort(), protocol.cmd_power(False)]
+
+
+def test_each_finished_step_gets_a_summary(tmp_path):
+    messages = []
+    rig = Rig(tmp_path)
+    rig.runner.on_message = messages.append
+    rig.step(1.1, rpm=1830)
+    rig.step(4.0, rpm=1830)
+    summaries = [m for m in messages if " done: " in m]
+    assert len(summaries) == 2
+    assert summaries[0].startswith("Step 1/2 spin done: 1,830 rpm avg")
+    conn = sqlite3.connect(str(tmp_path / "t.db"))
+    assert conn.execute("SELECT COUNT(*) FROM event WHERE kind='step_summary'").fetchone()[0] == 2

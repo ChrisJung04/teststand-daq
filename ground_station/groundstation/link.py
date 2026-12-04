@@ -15,12 +15,14 @@ import socket
 import threading
 import time
 from dataclasses import dataclass, field
+from typing import Callable
 
 from . import protocol
 
 UDP_HOST = "127.0.0.1"
 UDP_PORT = 47001
 HEARTBEAT_PERIOD_S = 0.1   # firmware cuts the fan after 500 ms of silence
+RECONNECT_PERIOD_S = 1.0   # how often to retry the serial port after the cable is pulled
 
 
 @dataclass
@@ -46,11 +48,20 @@ class FaultInjector:
 
 
 class SerialBridge(threading.Thread):
-    """Reads the serial port, splits frames, and forwards them over UDP."""
+    """Reads the serial port, splits frames, and forwards them over UDP.
 
-    def __init__(self, port, injector: FaultInjector, udp_port: int = UDP_PORT) -> None:
+    If the port fails (USB cable pulled) and a reopen function was given, the bridge keeps
+    retrying once a second until the board is back, so the ground station doesn't need a restart.
+    """
+
+    def __init__(self, port, injector: FaultInjector, udp_port: int = UDP_PORT,
+                 reopen: Callable[[], object] | None = None,
+                 on_reconnect: Callable[[], None] | None = None) -> None:
         super().__init__(name="serial-bridge", daemon=True)
         self.port = port
+        self.reopen = reopen
+        self.on_reconnect = on_reconnect or (lambda: None)
+        self.reconnects = 0
         self.injector = injector
         self.parser = protocol.FrameParser()
         self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
@@ -61,12 +72,18 @@ class SerialBridge(threading.Thread):
 
     def run(self) -> None:
         while self.running:
+            if self.port is None:
+                self._try_reconnect()
+                continue
             try:
                 waiting = getattr(self.port, "in_waiting", 0)
                 data = self.port.read(waiting or 1)
             except Exception as exc:          # unplugged cable, port closed
                 self.error = str(exc)
-                break
+                if self.reopen is None:
+                    break
+                self._drop_port()
+                continue
             if not data:
                 continue
             for frame in self.parser.feed(data):
@@ -74,8 +91,32 @@ class SerialBridge(threading.Thread):
                 if out is not None:
                     self.sock.sendto(out, self.addr)
 
+    def _drop_port(self) -> None:
+        with self.write_lock:
+            try:
+                self.port.close()
+            except Exception:
+                pass
+            self.port = None
+
+    def _try_reconnect(self) -> None:
+        try:
+            port = self.reopen()
+        except Exception as exc:
+            self.error = f"link lost, retrying ({exc})"
+            time.sleep(RECONNECT_PERIOD_S)
+            return
+        with self.write_lock:
+            self.port = port
+        self.parser = protocol.FrameParser()   # don't splice old bytes onto the new stream
+        self.on_reconnect()
+        self.reconnects += 1
+        self.error = None
+
     def send(self, command: bytes) -> None:
         with self.write_lock:
+            if self.port is None:
+                return                         # no link; the board's failsafe keeps the fan off
             try:
                 self.port.write(command)
             except Exception as exc:
@@ -140,12 +181,12 @@ class Link:
     """Owns the bridge, heartbeat and receiver threads for one connection."""
 
     def __init__(self, port, injector: FaultInjector, consumers: list[queue.Queue],
-                 udp_port: int = UDP_PORT) -> None:
+                 udp_port: int = UDP_PORT, reopen: Callable[[], object] | None = None) -> None:
         self.injector = injector
         self.receiver = Receiver(consumers, udp_port)
-        self.bridge = SerialBridge(port, injector, udp_port)
+        self.bridge = SerialBridge(port, injector, udp_port, reopen,
+                                   on_reconnect=self.receiver.stats.restart_warmup)
         self.heartbeat = Heartbeat(self.bridge)
-        self.port = port
 
     def start(self) -> None:
         self.receiver.start()
@@ -166,7 +207,7 @@ class Link:
         self.bridge.stop()
         self.receiver.stop()
         try:
-            self.port.close()
+            self.bridge.port.close()
         except Exception:
             pass
 

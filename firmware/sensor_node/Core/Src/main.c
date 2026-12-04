@@ -181,9 +181,12 @@ int main(void)
     /* USER CODE END WHILE */
 
     /* USER CODE BEGIN 3 */
+    /* Handle commands before reading the clock: Command_Handle stamps lastCommandMs with
+       HAL_GetTick(), so reading nowMs afterwards keeps nowMs - lastCommandMs from going negative
+       and wrapping to a huge unsigned value that would trip the failsafe */
+    Command_Poll();
     uint32_t nowMs = HAL_GetTick();
 
-    Command_Poll();
     Tach_Update(nowMs);
 
     /* Link-loss failsafe: no command from the ground station while the fan is powered */

@@ -95,6 +95,15 @@ class Metrics:
     peak_vibration_g: float = 0.0
 
 
+@dataclass
+class StepStats:
+    """What one step of the sequence looked like, for the summary line when it ends."""
+    rpm_sum: float = 0.0
+    samples: int = 0
+    peak_vibration_g: float = 0.0
+    peak_gyro_dps: float = 0.0
+
+
 class TestRunner:
     def __init__(self, send: Callable[[bytes], None], store: RunStore | None,
                  on_message: Callable[[str], None] = print,
@@ -114,6 +123,7 @@ class TestRunner:
         self.step_started = 0.0
         self.abort_reason: str | None = None
         self.metrics = Metrics()
+        self.step_stats = StepStats()
         self.gyro_bias = (0.0, 0.0, 0.0)
         self.accel_baseline = 1.0
         self._cal: list[tuple[float, float, float, float]] = []
@@ -179,6 +189,11 @@ class TestRunner:
         m.rpm = eng["fan_rpm"]
         if self.state == RUNNING:
             m.peak_vibration_g = max(m.peak_vibration_g, m.vibration_g)
+            st = self.step_stats
+            st.rpm_sum += m.rpm
+            st.samples += 1
+            st.peak_vibration_g = max(st.peak_vibration_g, m.vibration_g)
+            st.peak_gyro_dps = max(st.peak_gyro_dps, m.gyro_dps)
 
         if not self.active:
             return
@@ -223,6 +238,8 @@ class TestRunner:
         self._next_step(now)
 
     def _next_step(self, now: float) -> None:
+        if self.step_idx >= 0:
+            self._step_summary()
         if self.store and self.step_id is not None:
             self.store.end_step(self.step_id, "complete")
         self.step_idx += 1
@@ -235,6 +252,7 @@ class TestRunner:
         step = self.sequence.steps[self.step_idx]
         self.step_started = now
         self._over_count = {}
+        self.step_stats = StepStats()
         if step.fan:
             self.send(protocol.cmd_power(True))
             self.send(protocol.cmd_duty(step.duty))
@@ -264,18 +282,33 @@ class TestRunner:
         # reading is believable (rpm_max). With no 12 V the tach line floats and counts noise.
         if "rpm_min" in limits and step.fan and step.duty > 0 and now - self.step_started > RPM_SETTLE_S:
             checks.append(("rpm_min", m.rpm < limits["rpm_min"],
-                           f"fan speed {m.rpm:.0f} rpm < {limits['rpm_min']:g} rpm "
-                           f"(fan not responding, check the 12 V supply)", "fan_rpm"))
+                           f"not responding, {m.rpm:.0f} rpm (min {limits['rpm_min']:g}). "
+                           f"Check the 12 V supply.", "fan_rpm"))
         if "rpm_max" in limits:
+            # this fan can't physically spin past rpm_max, so a reading above it means the tach is wrong
             checks.append(("rpm_max", m.rpm > limits["rpm_max"],
-                           f"fan speed {m.rpm:.0f} rpm > {limits['rpm_max']:g} rpm "
-                           f"(tach reading not believable, check the 12 V supply and tach wire)", "fan_rpm"))
+                           f"tach reads {m.rpm:.0f} rpm, above the {limits['rpm_max']:g} max. "
+                           f"Fan stalled, unpowered, or tach wire loose.", "fan_rpm"))
         for key, over, text, channel in checks:
             count = self._over_count.get(key, 0) + 1 if over else 0
             self._over_count[key] = count
             if count >= REDLINE_PERSIST_SAMPLES:
-                self.abort("redline: " + text, "abort_redline", channel)
+                if key.startswith("rpm_"):
+                    # the fan response checks test whether the fan obeyed, not a physical limit
+                    self.abort("fan check: " + text, "abort_fan_check", channel)
+                else:
+                    self.abort("redline: " + text, "abort_redline", channel)
                 return
+
+    def _step_summary(self) -> None:
+        step = self.sequence.steps[self.step_idx]
+        st = self.step_stats
+        avg_rpm = st.rpm_sum / st.samples if st.samples else 0.0
+        text = (f"Step {self.step_idx + 1}/{len(self.sequence.steps)} {step.name} done: "
+                f"{avg_rpm:,.0f} rpm avg, peak vibration {st.peak_vibration_g:.3f} g, "
+                f"peak rotation {st.peak_gyro_dps:.1f} deg/s")
+        self._event("step_summary", text)
+        self._log(text)
 
     def _summary(self) -> str:
         parts = [f"peak vibration {self.metrics.peak_vibration_g:.3f} g"]

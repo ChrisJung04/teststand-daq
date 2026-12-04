@@ -134,8 +134,9 @@ class FrameParser:
 class LinkStats:
     """Counts good, lost and corrupt packets using the sequence number and CRC."""
 
-    # Gaps in the first packets after connecting come from data buffered before the
-    # port was opened, not from the link, so they resync the count instead of adding to it.
+    # Right after the port opens, the ST-Link hands over bytes it buffered (and partly dropped)
+    # while nobody was reading. Gaps and chopped frames in that window come from connecting
+    # mid-stream, not from the link, so they are set aside instead of counted.
     WARMUP_PACKETS = 50
 
     def __init__(self) -> None:
@@ -143,19 +144,32 @@ class LinkStats:
         self.lost = 0
         self.corrupt = 0
         self.resets = 0
+        self.warmup_discarded = 0
         self._last_seq: int | None = None
+        self._warmup_start = 0
+
+    def restart_warmup(self) -> None:
+        """Called when the serial port is reopened after a disconnect."""
+        self._warmup_start = self.received
+        self._last_seq = None
+
+    def _in_warmup(self) -> bool:
+        return self.received - self._warmup_start < self.WARMUP_PACKETS
 
     def check(self, frame: bytes) -> Packet | None:
         pkt = decode_packet(frame)
         if pkt is None:
-            self.corrupt += 1
+            if self._in_warmup():
+                self.warmup_discarded += 1
+            else:
+                self.corrupt += 1
             return None
         if self._last_seq is not None:
             gap = (pkt.seq - self._last_seq - 1) & 0xFFFF
             if gap > 1000:
                 # sequence jumped backwards or far ahead: the board restarted
                 self.resets += 1
-            elif self.received >= self.WARMUP_PACKETS:
+            elif not self._in_warmup():
                 self.lost += gap
         self._last_seq = pkt.seq
         self.received += 1
