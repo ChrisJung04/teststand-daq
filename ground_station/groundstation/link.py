@@ -68,7 +68,6 @@ class SerialBridge(threading.Thread):
         self.addr = (UDP_HOST, udp_port)
         self.write_lock = threading.Lock()
         self.running = True
-        self.error: str | None = None
 
     def run(self) -> None:
         while self.running:
@@ -78,8 +77,7 @@ class SerialBridge(threading.Thread):
             try:
                 waiting = getattr(self.port, "in_waiting", 0)
                 data = self.port.read(waiting or 1)
-            except Exception as exc:          # unplugged cable, port closed
-                self.error = str(exc)
+            except Exception:                 # unplugged cable, port closed
                 if self.reopen is None:
                     break
                 self._drop_port()
@@ -102,8 +100,7 @@ class SerialBridge(threading.Thread):
     def _try_reconnect(self) -> None:
         try:
             port = self.reopen()
-        except Exception as exc:
-            self.error = f"link lost, retrying ({exc})"
+        except Exception:                     # board not back yet
             time.sleep(RECONNECT_PERIOD_S)
             return
         with self.write_lock:
@@ -111,7 +108,6 @@ class SerialBridge(threading.Thread):
         self.parser = protocol.FrameParser()   # don't splice old bytes onto the new stream
         self.on_reconnect()
         self.reconnects += 1
-        self.error = None
 
     def send(self, command: bytes) -> None:
         with self.write_lock:
@@ -119,8 +115,8 @@ class SerialBridge(threading.Thread):
                 return                         # no link; the board's failsafe keeps the fan off
             try:
                 self.port.write(command)
-            except Exception as exc:
-                self.error = str(exc)
+            except Exception:
+                pass                           # a dead port is caught by run(), which reconnects
 
     def stop(self) -> None:
         self.running = False

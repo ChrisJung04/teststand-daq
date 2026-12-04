@@ -56,10 +56,11 @@ serial port -> SerialBridge -> FaultInjector -> UDP 127.0.0.1:47001 -> Receiver 
 name: throttle_demo
 calibrate_s: 2            # fan off, gyro bias and accel baseline measured first
 limits:
-  vibration_g: 0.5        # |accel magnitude - baseline|
-  gyro_dps: 200           # bias-corrected rotation rate magnitude
+  vibration_g: 0.4        # |accel magnitude - baseline|
+  gyro_dps: 20            # bias-corrected rotation rate magnitude
   temp_c: 60
-  rpm_min: 500            # optional: fan stalled (checked 4 s into a powered step)
+  rpm_min: 500            # optional: fan not responding (checked 4 s into a powered step)
+  rpm_max: 3500           # optional: tach reading above what the fan can physically do
 steps:
   - {name: low_power, fan: on, duty: 30, hold_s: 8}
   - {name: spin_down, fan: off, hold_s: 5}
