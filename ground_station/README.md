@@ -7,7 +7,7 @@ plots, and runs YAML test sequences with automatic and manual abort.
 ## Setup (Windows)
 
 ```
-cd C:\dev\teststand-daq\ground_station
+cd ground_station
 py -m venv .venv
 .venv\Scripts\activate
 pip install -r requirements.txt
