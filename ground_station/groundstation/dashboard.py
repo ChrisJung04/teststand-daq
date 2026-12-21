@@ -88,7 +88,6 @@ class Dashboard(QtWidgets.QMainWindow):
         self.timer.timeout.connect(self._update)
         self.timer.start(GUI_PERIOD_MS)
 
-    # ---------------- UI ----------------
     def _build_ui(self) -> None:
         central = QtWidgets.QWidget()
         self.setCentralWidget(central)
@@ -225,7 +224,6 @@ class Dashboard(QtWidgets.QMainWindow):
         self.seq_combo.setPlaceholderText("Select a test...")
         self.seq_combo.setCurrentIndex(-1)
 
-    # ---------------- actions ----------------
     def _start(self) -> None:
         name = self.seq_combo.currentText()
         if self.seq_combo.currentIndex() < 0 or not name:
@@ -261,7 +259,6 @@ class Dashboard(QtWidgets.QMainWindow):
             self.link.send(protocol.cmd_abort())
             self._log("Abort sent (no test running).")
 
-    # ---------------- periodic update ----------------
     def _update(self) -> None:
         now = time.time()
         while True:

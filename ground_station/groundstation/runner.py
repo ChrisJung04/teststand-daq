@@ -134,7 +134,6 @@ class TestRunner:
         # left over from before this run must not abort it. Only a new 0 -> 1 edge counts.
         self._prev_link_abort = True
 
-    # ---------- control ----------
     @property
     def active(self) -> bool:
         return self.state in (CALIBRATING, RUNNING)
@@ -173,7 +172,6 @@ class TestRunner:
         self._finish(ABORTED)
         self._log(f"ABORT: {reason}")
 
-    # ---------- inputs ----------
     def on_packet(self, now: float, pkt: protocol.Packet) -> None:
         self._last_packet = now
         eng = pkt.engineering()
@@ -222,7 +220,6 @@ class TestRunner:
         if self.state == RUNNING and now - self.step_started >= self.sequence.steps[self.step_idx].hold_s:
             self._next_step(now)
 
-    # ---------- internals ----------
     def _finish_calibration(self, now: float) -> None:
         if len(self._cal) < 10:
             self.abort("not enough samples to calibrate", "abort_calibration")

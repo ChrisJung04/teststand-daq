@@ -34,7 +34,6 @@ class SimulatedBoard:
         self.spike_until = 0.0
         self.closed = False
 
-    # --- serial-port-like interface ---
     @property
     def in_waiting(self) -> int:
         return 0
@@ -65,11 +64,9 @@ class SimulatedBoard:
     def close(self) -> None:
         self.closed = True
 
-    # --- test hooks ---
     def inject_vibration(self, seconds: float = 0.3) -> None:
         self.spike_until = time.monotonic() + seconds
 
-    # --- internals ---
     def _handle(self, cmd: str) -> None:
         self._last_cmd = time.monotonic()
         if not cmd:

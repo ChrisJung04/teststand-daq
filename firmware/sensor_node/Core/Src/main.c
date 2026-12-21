@@ -391,7 +391,7 @@ static void MX_GPIO_Init(void)
 }
 
 /* USER CODE BEGIN 4 */
-/* ---------------- MPU-6050 ---------------- */
+/* MPU-6050 */
 
 static void MPU_WriteReg(uint8_t reg, uint8_t value)
 {
@@ -428,7 +428,7 @@ static uint8_t MPU_ReadRaw(uint8_t raw[14])
   return HAL_I2C_Mem_Read(&hi2c1, MPU_ADDR, MPU_REG_ACCEL_XOUT_H, I2C_MEMADD_SIZE_8BIT, raw, 14, 5) == HAL_OK;
 }
 
-/* ---------------- Fan control ---------------- */
+/* Fan control */
 
 static void Fan_Init(void)
 {
@@ -510,7 +510,7 @@ static void Fan_Abort(uint8_t fromLinkLoss)
   }
 }
 
-/* ---------------- Tachometer ---------------- */
+/* Tachometer */
 
 /* TIM3 counts tach edges in hardware: external clock mode 1 on TI1 (PA6) */
 static void Tach_Init(void)
@@ -561,7 +561,7 @@ static void Tach_Update(uint32_t nowMs)
   fanRpm = (uint16_t)((pulses * 60U) / TACH_PULSES_PER_REV);
 }
 
-/* ---------------- Commands from the ground station ---------------- */
+/* Commands from the ground station */
 
 /* Line-based ASCII commands: H (heartbeat), P1/P0 (fan power), D<0-100> (duty %), A (abort) */
 static void Command_Init(void)
@@ -645,7 +645,7 @@ static void Command_Handle(const char *cmd)
   }
 }
 
-/* ---------------- Telemetry packet ---------------- */
+/* Telemetry packet */
 
 static uint16_t Crc16_Ccitt(const uint8_t *data, uint16_t len)
 {
